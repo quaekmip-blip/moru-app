@@ -146,3 +146,127 @@ button { cursor: pointer; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+/* ==========================================================
+   MORU — DARK EMERALD & LIME AURORA GLASSMORPHIC THEME
+   Inspired by the user's dark glowing lime reference screenshots
+   ========================================================== */
+:root {
+  --background: #060b07;
+  --foreground: #f3f8f2;
+  --muted: #8ea390;
+  --green: #a3e635;
+  --deep-green: #65a30d;
+  --soft-green: rgba(163, 230, 53, 0.12);
+  --border: rgba(163, 230, 53, 0.18);
+}
+
+html,
+body {
+  background-color: #060b07 !important;
+  color: #f3f8f2 !important;
+  background-image:
+    radial-gradient(ellipse 60% 45% at 12% 28%, rgba(132, 204, 22, 0.28), transparent 65%),
+    radial-gradient(ellipse 45% 55% at 88% 12%, rgba(77, 158, 18, 0.20), transparent 60%),
+    radial-gradient(ellipse 50% 40% at 52% 92%, rgba(101, 163, 13, 0.14), transparent 70%),
+    linear-gradient(125deg, #050906 0%, #0a160b 48%, #040705 100%) !important;
+  background-attachment: fixed !important;
+}
+
+/* Override page background containers */
+.bg-\[\#F7F8F5\] {
+  background-color: transparent !important;
+  color: #f3f8f2 !important;
+}
+
+/* Frosted dark-emerald glass cards & panels */
+.bg-white,
+.bg-white\/95,
+.bg-white\/90 {
+  background-color: rgba(12, 22, 13, 0.78) !important;
+  backdrop-filter: blur(18px) saturate(135%);
+  -webkit-backdrop-filter: blur(18px) saturate(135%);
+  color: #f3f8f2 !important;
+}
+
+/* Sidebar & Mobile Nav */
+aside.border-r,
+nav.border-t {
+  background-color: rgba(8, 15, 9, 0.88) !important;
+  border-color: rgba(163, 230, 53, 0.14) !important;
+  backdrop-filter: blur(20px);
+}
+
+/* Soft green chips & active states */
+.bg-\[\#E8F6E8\],
+.bg-\[\#F2F6F2\] {
+  background-color: rgba(163, 230, 53, 0.12) !important;
+}
+
+/* Borders */
+.border-\[\#E6ECE7\],
+.border-\[\#DCE8DD\] {
+  border-color: rgba(163, 230, 53, 0.18) !important;
+}
+
+/* Primary Neon Lime Action Buttons */
+.bg-\[\#38A943\] {
+  background: linear-gradient(135deg, #bef264 0%, #84cc16 100%) !important;
+  color: #071008 !important;
+  box-shadow: 0 0 24px rgba(132, 204, 22, 0.35), 0 4px 0 #4d7c0f !important;
+}
+.bg-\[\#38A943\]:hover {
+  filter: brightness(1.06);
+}
+
+/* Accent borders & text */
+.border-\[\#38A943\] {
+  border-color: #a3e635 !important;
+}
+.text-\[\#38A943\],
+.text-\[\#176B45\] {
+  color: #a3e635 !important;
+}
+
+/* Main headings & muted copy */
+.text-\[\#17231D\] {
+  color: #f3f8f2 !important;
+}
+.text-\[\#747E76\] {
+  color: #93a895 !important;
+}
+
+/* Inputs */
+input,
+textarea,
+select {
+  color: #f3f8f2;
+}
+input::placeholder,
+textarea::placeholder {
+  color: rgba(163, 185, 165, 0.65) !important;
+}
+
+/* Soft glass elevation on rounded cards */
+.shadow-sm {
+  box-shadow:
+    0 12px 32px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0 rgba(190, 242, 100, 0.08) !important;
+}
+
+/* ==========================================================
+   TYPOGRAPHY — Plus Jakarta Sans (Display) + Inter (UI Body)
+   ========================================================== */
+body {
+  font-family: var(--font-sans), "Inter", system-ui, -apple-system, sans-serif !important;
+  letter-spacing: -0.01em;
+}
+
+h1,
+h2,
+h3,
+h4,
+.font-display {
+  font-family: var(--font-display), "Plus Jakarta Sans", system-ui, sans-serif !important;
+  letter-spacing: -0.028em;
+}

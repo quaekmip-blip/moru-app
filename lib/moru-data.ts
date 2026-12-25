@@ -137,8 +137,8 @@ export interface ItineraryDay {
   day: number;
   title: string;
   stops: string[];
-  estimatedNpr: number;
-  note: string;
+  estimatedNpr?: number;
+  note?: string;
 }
 
 export interface TripRecord {
@@ -236,6 +236,7 @@ export interface OnboardingProfile {
   days: number;
   companion: string;
   completed: boolean;
+  signedIn?: boolean;
 }
 
 export const INTEREST_OPTIONS = [

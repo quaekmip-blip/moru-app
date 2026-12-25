@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import {
   Home,
@@ -28,6 +28,7 @@ import {
   Star,
 } from "lucide-react";
 import MagneticButton from "@/components/MagneticButton";
+import MoruIcon from "@/components/MoruIcon";
 import type { MoruPosition } from "@/components/MoruCompanion";
 import {
   COMPANION_OPTIONS,
@@ -37,7 +38,6 @@ import {
   type Destination,
   type DestinationCategory,
   type NavSection,
-  type OnboardingProfile,
   type TripRecord,
   type TripStatus,
 } from "@/lib/moru-data";
@@ -46,17 +46,27 @@ import {
   type MoruAppEvent,
   type MoruClipName,
 } from "@/lib/moru-controller";
+import {
+  DEFAULT_FAVOURITES,
+  DEFAULT_MESSAGES,
+  DEFAULT_PROFILE,
+  parseFavourites,
+  parseMessages,
+  parseProfile,
+  parseTrips,
+} from "@/lib/saved-data";
+import {
+  buildDraftDays,
+  clampNumber,
+  formatTripDates,
+  parseTripPlan,
+} from "@/lib/trip-utils";
+import { usePersistentState } from "@/lib/use-persistent-state";
+import Modal from "@/components/Modal";
 
 const MoruCompanion = dynamic(() => import("@/components/MoruCompanion"), {
   ssr: false,
 });
-
-interface ChatMessage {
-  id: string;
-  role: "moru" | "user";
-  text: string;
-  destination?: string | null;
-}
 
 const NAV_ITEMS: {
   id: NavSection;
@@ -142,50 +152,52 @@ export default function MoruApp() {
   }, []);
 
   // Auth modal
-  const [signedInUser, setSignedInUser] = useState<string | null>(null);
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [authInput, setAuthInput] = useState("");
 
   // 6-step conversational onboarding
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [onboardingStep, setOnboardingStep] = useState(0);
-  const [profile, setProfile] = useState<OnboardingProfile>({
-    name: "",
-    startPoint: "Biratnagar Center",
-    interests: ["Nature", "Lakes"],
-    budgetNpr: 6000,
-    days: 2,
-    companion: "Friends",
-    completed: false,
-  });
+  const [profile, setProfile] = usePersistentState(
+    "moru.profile",
+    DEFAULT_PROFILE,
+    parseProfile
+  );
+  const signedInUser = profile.signedIn ? profile.name || "Explorer" : null;
 
   // Explore
   const [searchQuery, setSearchQuery] = useState("");
   const [categoryFilter, setCategoryFilter] =
     useState<DestinationCategory>("All");
-  const [favourites, setFavourites] = useState<string[]>([
-    "betana-wetland",
-    "raja-rani-lake",
-  ]);
+  const [favourites, setFavourites] = usePersistentState(
+    "moru.favourites",
+    DEFAULT_FAVOURITES,
+    parseFavourites
+  );
   const [previewDest, setPreviewDest] = useState<Destination | null>(null);
 
-  // Plan
-  const [planStart, setPlanStart] = useState("Biratnagar Center");
+  // Plan (null means "not edited, follow the saved profile")
+  const [planStartInput, setPlanStart] = useState<string | null>(null);
   const [planSelectedIds, setPlanSelectedIds] = useState<string[]>([
     "betana-wetland",
     "raja-rani-lake",
   ]);
   const [planDate, setPlanDate] = useState("2027-01-12");
-  const [planTravellers, setPlanTravellers] = useState(2);
-  const [planBudget, setPlanBudget] = useState(6500);
-  const [planDays, setPlanDays] = useState(2);
+  const [travellersText, setTravellersText] = useState("2");
+  const [budgetInput, setBudgetInput] = useState<string | null>(null);
+  const [daysInput, setDaysInput] = useState<string | null>(null);
   const [planStyle, setPlanStyle] = useState("Balanced");
-  const [planInterests, setPlanInterests] = useState<string[]>([
-    "Nature",
-    "Lakes",
-  ]);
+  const planStart = planStartInput ?? profile.startPoint;
+  const planInterests = profile.interests;
+  const budgetText =
+    budgetInput ?? String(profile.completed ? profile.budgetNpr : 6500);
+  const daysText = daysInput ?? String(profile.days);
+  const planTravellers = clampNumber(travellersText, 1, 20);
+  const planBudget = clampNumber(budgetText, 500, Number.MAX_SAFE_INTEGER);
+  const planDays = clampNumber(daysText, 1, 7);
   const [planLoading, setPlanLoading] = useState(false);
   const [planError, setPlanError] = useState<string | null>(null);
+  const [planStep, setPlanStep] = useState(0);
 
   // Guide AI & Map
   const [guideStatus, setGuideStatus] = useState<{
@@ -197,16 +209,24 @@ export default function MoruApp() {
   );
   const [chatInput, setChatInput] = useState("");
   const [chatLoading, setChatLoading] = useState(false);
-  const [messages, setMessages] = useState<ChatMessage[]>([
-    {
-      id: "welcome",
-      role: "moru",
-      text: "Pick a spot on the Morang map or ask me where to go next!",
-    },
-  ]);
+  const [messages, setMessages] = usePersistentState(
+    "moru.chat",
+    DEFAULT_MESSAGES,
+    parseMessages
+  );
+  const chatScrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const list = chatScrollRef.current;
+    if (list) list.scrollTop = list.scrollHeight;
+  }, [messages, chatLoading, section]);
 
   // Trips
-  const [trips, setTrips] = useState<TripRecord[]>(INITIAL_TRIPS);
+  const [trips, setTrips] = usePersistentState(
+    "moru.trips",
+    INITIAL_TRIPS,
+    parseTrips
+  );
   const [tripFilter, setTripFilter] = useState<"all" | TripStatus>("all");
   const [expandedTripId, setExpandedTripId] = useState<string | null>(
     INITIAL_TRIPS[0].id
@@ -231,6 +251,7 @@ export default function MoruApp() {
 
   const navigateTo = (next: NavSection) => {
     setSection(next);
+    setMoruClip("Idle");
     if (next === "home") {
       setMoruSpeech(profile.name ? `Hey ${profile.name}!` : "Ready to explore Morang?");
     } else if (next === "explore") {
@@ -263,26 +284,29 @@ export default function MoruApp() {
   }, [trips, tripFilter]);
 
   const toggleFav = (id: string) => {
+    const adding = !favourites.includes(id);
     setFavourites((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
     );
-    triggerMoru("interest_selected", "Great choice!");
+    if (adding) triggerMoru("interest_selected", "Great choice!");
   };
 
   const togglePlanDest = (id: string) => {
+    const adding = !planSelectedIds.includes(id);
     setPlanSelectedIds((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
     );
-    triggerMoru("destination_selected", "Added that stop!");
+    setPlanError(null);
+    if (adding) triggerMoru("destination_selected", "Added that stop!");
   };
 
   const handleAuthSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const name = authInput.trim() || "Explorer";
-    setSignedInUser(name);
-    setProfile((p) => ({ ...p, name }));
+    setProfile((p) => ({ ...p, name, signedIn: true }));
     setShowAuthModal(false);
     triggerMoru("name_entered", `Hi ${name}! Let's begin.`);
+    setSection("home");
     setOnboardingOpen(true);
     setOnboardingStep(0);
   };
@@ -290,22 +314,32 @@ export default function MoruApp() {
   const handleFinishOnboarding = () => {
     setProfile((p) => ({ ...p, completed: true }));
     setOnboardingOpen(false);
-    setPlanStart(profile.startPoint);
-    setPlanBudget(profile.budgetNpr);
-    setPlanDays(profile.days);
-    setPlanInterests(profile.interests);
+    setPlanStart(null);
+    setBudgetInput(null);
+    setDaysInput(null);
     triggerMoru("plan_success", "Your adventure is ready!");
     setSection("explore");
   };
 
+  const getChosenDestinations = () => {
+    const names = MORANG_DESTINATIONS.filter((d) =>
+      planSelectedIds.includes(d.id)
+    ).map((d) => d.name);
+
+    if (!names.length) {
+      setPlanError("Pick at least one destination first.");
+      triggerMoru("idle", "Pick a place first!");
+    }
+    return names;
+  };
+
   const handleGenerateTripPlan = async () => {
+    const chosenNames = getChosenDestinations();
+    if (!chosenNames.length) return;
+
     setPlanLoading(true);
     setPlanError(null);
     triggerMoru("ai_thinking", "Thinking up a great plan...");
-
-    const chosenNames = MORANG_DESTINATIONS.filter((d) =>
-      planSelectedIds.includes(d.id)
-    ).map((d) => d.name);
 
     try {
       const res = await fetch("/api/trip-plan", {
@@ -333,19 +367,25 @@ export default function MoruApp() {
         return;
       }
 
-      const aiPlan = data.plan;
+      const aiPlan = parseTripPlan(data.plan);
+      if (!aiPlan) {
+        setPlanError("Trip Plan AI sent an incomplete plan. Please try again.");
+        triggerMoru("idle", "Let's try that again.");
+        return;
+      }
+
       const newTrip: TripRecord = {
         id: `trip-${Date.now()}`,
-        title: aiPlan?.title || "My Morang Trip",
-        destination: chosenNames.join(" → ") || "Morang District",
-        dates: planDate,
+        title: aiPlan.title || "My Morang Trip",
+        destination: chosenNames.join(" → "),
+        dates: formatTripDates(planDate, planDays),
         travellers: planTravellers,
         budgetNpr: planBudget,
         status: "upcoming",
         progress: 10,
         gradient: "from-[#176B45] to-[#38A943]",
         emoji: "🗺️",
-        days: Array.isArray(aiPlan?.days) ? aiPlan.days : [],
+        days: aiPlan.days,
       };
       setTrips((prev) => [newTrip, ...prev]);
       setExpandedTripId(newTrip.id);
@@ -360,30 +400,27 @@ export default function MoruApp() {
   };
 
   const handleSaveManualDraft = () => {
-    const chosenNames = MORANG_DESTINATIONS.filter((d) =>
-      planSelectedIds.includes(d.id)
-    ).map((d) => d.name);
+    const chosenNames = getChosenDestinations();
+    if (!chosenNames.length) return;
 
     const newTrip: TripRecord = {
       id: `trip-draft-${Date.now()}`,
-      title: chosenNames.length ? `${chosenNames[0]} Plan` : "Morang Draft",
-      destination: chosenNames.join(" → ") || "Morang District",
-      dates: planDate,
+      title: `${chosenNames[0]} Plan`,
+      destination: chosenNames.join(" → "),
+      dates: formatTripDates(planDate, planDays),
       travellers: planTravellers,
       budgetNpr: planBudget,
       status: "draft",
       progress: 25,
       gradient: "from-[#176B45] to-[#38A943]",
       emoji: "📝",
-      days: [
-        {
-          day: 1,
-          title: `Start from ${planStart}`,
-          stops: chosenNames.length ? chosenNames : ["Betana Wetland"],
-          estimatedNpr: planBudget,
-          note: `${planStyle} pace for ${planTravellers} traveller(s).`,
-        },
-      ],
+      days: buildDraftDays({
+        stops: chosenNames,
+        days: planDays,
+        budgetNpr: planBudget,
+        startPoint: planStart,
+        note: `${planStyle} pace for ${planTravellers} traveller(s).`,
+      }),
     };
     setTrips((prev) => [newTrip, ...prev]);
     setExpandedTripId(newTrip.id);
@@ -557,7 +594,7 @@ export default function MoruApp() {
         </aside>
 
         {/* Main Content */}
-        <main className="flex-1 px-4 pb-36 pt-4 md:px-10 md:pb-12 md:pt-8">
+        <main className="min-w-0 flex-1 px-4 pb-36 pt-4 md:px-10 md:pb-12 md:pt-8">
           {/* Compact mobile header */}
           <header className="mb-5 flex items-center justify-between md:hidden">
             <div className="flex items-center gap-2">
@@ -634,7 +671,7 @@ export default function MoruApp() {
                           <div
                             className={`flex h-24 items-end bg-gradient-to-br p-3 ${d.gradient}`}
                           >
-                            <span className="text-3xl">{d.emoji}</span>
+                            <MoruIcon symbol={d.emoji} className="h-8 w-8 text-white drop-shadow" />
                           </div>
                           <div className="p-3">
                             <p className="truncate text-sm font-extrabold">
@@ -782,7 +819,7 @@ export default function MoruApp() {
                                     : "border-[#E6ECE7] bg-white"
                                 }`}
                               >
-                                <span className="text-2xl">{opt.emoji}</span>
+                                <MoruIcon symbol={opt.emoji} className="h-6 w-6 text-[#a3e635]" />
                                 <span>{opt.label}</span>
                               </button>
                             );
@@ -900,7 +937,7 @@ export default function MoruApp() {
                                   : "border-[#E6ECE7] bg-white"
                               }`}
                             >
-                              <span className="text-xl">{opt.emoji}</span>
+                              <MoruIcon symbol={opt.emoji} className="h-5 w-5 text-[#a3e635]" />
                               <span>{opt.label}</span>
                             </button>
                           ))}
@@ -954,36 +991,43 @@ export default function MoruApp() {
                 ))}
               </div>
 
+              {filteredDestinations.length === 0 && (
+                <div className="flex flex-col items-center gap-3 rounded-[28px] border border-dashed border-[#DCE8DD] bg-white p-10 text-center">
+                  <Search className="h-6 w-6 text-[#38A943]" />
+                  <p role="status" className="text-sm font-extrabold">
+                    No places match your search
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery("");
+                      setCategoryFilter("All");
+                    }}
+                    className="min-h-11 rounded-2xl border-2 border-[#E6ECE7] px-4 text-sm font-bold text-[#176B45]"
+                  >
+                    Clear filters
+                  </button>
+                </div>
+              )}
+
               <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 {filteredDestinations.map((dest) => {
                   const isFav = favourites.includes(dest.id);
                   return (
                     <article
                       key={dest.id}
-                      onClick={() => {
-                        setPreviewDest(dest);
-                        setSelectedMapDest(dest);
-                        triggerMoru(
-                          "destination_selected",
-                          `${dest.name} looks great!`
-                        );
-                      }}
-                      className="cursor-pointer overflow-hidden rounded-[28px] border border-[#E6ECE7] bg-white shadow-sm transition hover:-translate-y-0.5 hover:border-[#38A943]"
+                      className="relative overflow-hidden rounded-[28px] border border-[#E6ECE7] bg-white shadow-sm transition hover:-translate-y-0.5 hover:border-[#38A943] has-[h3_button:focus-visible]:ring-4 has-[h3_button:focus-visible]:ring-[#176B45]"
                     >
                       <div
                         className={`relative flex h-40 items-end justify-between bg-gradient-to-br p-4 ${dest.gradient}`}
                       >
-                        <span className="text-5xl drop-shadow">
-                          {dest.emoji}
-                        </span>
+                        <MoruIcon symbol={dest.emoji} className="h-11 w-11 text-white drop-shadow" />
                         <button
                           type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            toggleFav(dest.id);
-                          }}
-                          className="flex h-9 w-9 items-center justify-center rounded-full bg-white/90 shadow-sm"
-                          aria-label="Toggle favourite"
+                          onClick={() => toggleFav(dest.id)}
+                          className="relative z-10 flex h-11 w-11 items-center justify-center rounded-full bg-white/90 shadow-sm"
+                          aria-label={`Favourite ${dest.name}`}
+                          aria-pressed={isFav}
                         >
                           <Heart
                             className={`h-4 w-4 ${
@@ -998,7 +1042,20 @@ export default function MoruApp() {
                         <div className="flex items-start justify-between gap-2">
                           <div>
                             <h3 className="text-base font-extrabold">
-                              {dest.name}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPreviewDest(dest);
+                                  setSelectedMapDest(dest);
+                                  triggerMoru(
+                                    "destination_selected",
+                                    `${dest.name} looks great!`
+                                  );
+                                }}
+                                className="text-left outline-none after:absolute after:inset-0"
+                              >
+                                {dest.name}
+                              </button>
                             </h3>
                             <p className="text-xs font-semibold text-[#747E76]">
                               {dest.location}
@@ -1026,165 +1083,291 @@ export default function MoruApp() {
             </div>
           )}
 
-          {/* ================= PLAN ================= */}
+          {/* ================= PLAN (ONE QUESTION AT A TIME) ================= */}
           {section === "plan" && (
-            <div className="mx-auto max-w-3xl md:mr-auto md:ml-0 md:max-w-[68%]">
-              <section className="space-y-5 rounded-[32px] border border-[#E6ECE7] bg-white p-5 shadow-sm md:p-7">
-                <h1 className="text-2xl font-extrabold">Plan Your Trip</h1>
+            <div className="mx-auto max-w-2xl md:mr-auto md:ml-0 md:max-w-[64%]">
+              <section className="space-y-6 rounded-[32px] border border-[#E6ECE7] bg-white p-6 shadow-sm md:p-8">
+                {/* Progress Header */}
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setPlanStep((s) => Math.max(0, s - 1))}
+                    disabled={planStep === 0}
+                    className="rounded-xl p-2 text-[#747E76] transition hover:bg-[#F2F6F2] disabled:opacity-30"
+                    aria-label="Previous question"
+                  >
+                    <ChevronLeft className="h-5 w-5" />
+                  </button>
+                  <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-[#E8F6E8]">
+                    <div
+                      className="h-full rounded-full bg-[#38A943] transition-all duration-300"
+                      style={{ width: `${((planStep + 1) / 6) * 100}%` }}
+                    />
+                  </div>
+                  <span className="text-xs font-extrabold text-[#176B45]">
+                    {planStep + 1}/6
+                  </span>
+                </div>
 
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <label className="space-y-1.5">
-                    <span className="text-xs font-bold text-[#747E76]">
-                      Starting point
-                    </span>
+                {/* Step 1: Starting Point */}
+                {planStep === 0 && (
+                  <div className="space-y-4">
+                    <h1 className="text-2xl font-extrabold">
+                      Where are you starting from?
+                    </h1>
                     <input
                       value={planStart}
                       onChange={(e) => setPlanStart(e.target.value)}
-                      className="w-full rounded-2xl border-2 border-[#E6ECE7] bg-[#F7F8F5] px-4 py-2.5 text-sm font-bold outline-none focus:border-[#38A943] focus:bg-white"
+                      placeholder="e.g. Biratnagar Center"
+                      className="w-full rounded-2xl border-2 border-[#E6ECE7] bg-[#F7F8F5] px-4 py-3.5 text-base font-bold outline-none focus:border-[#38A943]"
                     />
-                  </label>
-                  <label className="space-y-1.5">
-                    <span className="text-xs font-bold text-[#747E76]">
-                      Start date
-                    </span>
-                    <input
-                      type="date"
-                      value={planDate}
-                      onChange={(e) => setPlanDate(e.target.value)}
-                      className="w-full rounded-2xl border-2 border-[#E6ECE7] bg-[#F7F8F5] px-4 py-2.5 text-sm font-bold outline-none focus:border-[#38A943] focus:bg-white"
-                    />
-                  </label>
-                </div>
-
-                <div>
-                  <span className="mb-2 block text-xs font-bold text-[#747E76]">
-                    Pick destinations
-                  </span>
-                  <div className="flex flex-wrap gap-2">
-                    {MORANG_DESTINATIONS.map((d) => {
-                      const active = planSelectedIds.includes(d.id);
-                      return (
-                        <button
-                          key={d.id}
-                          type="button"
-                          onClick={() => togglePlanDest(d.id)}
-                          className={`flex items-center gap-1.5 rounded-2xl border-2 px-3.5 py-2 text-xs font-bold transition ${
-                            active
-                              ? "border-[#38A943] bg-[#E8F6E8] text-[#176B45]"
-                              : "border-[#E6ECE7] bg-white text-[#747E76]"
-                          }`}
-                        >
-                          <span>{d.emoji}</span>
-                          <span>{d.name}</span>
-                          {active && <Check className="h-3.5 w-3.5" />}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className="grid gap-4 sm:grid-cols-3">
-                  <label className="space-y-1.5">
-                    <span className="flex items-center gap-1 text-xs font-bold text-[#747E76]">
-                      <Users className="h-3.5 w-3.5" /> Travellers
-                    </span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={20}
-                      value={planTravellers}
-                      onChange={(e) =>
-                        setPlanTravellers(Number(e.target.value))
-                      }
-                      className="w-full rounded-2xl border-2 border-[#E6ECE7] bg-[#F7F8F5] px-4 py-2.5 text-sm font-bold outline-none focus:border-[#38A943]"
-                    />
-                  </label>
-                  <label className="space-y-1.5">
-                    <span className="flex items-center gap-1 text-xs font-bold text-[#747E76]">
-                      <Clock className="h-3.5 w-3.5" /> Days
-                    </span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={7}
-                      value={planDays}
-                      onChange={(e) => setPlanDays(Number(e.target.value))}
-                      className="w-full rounded-2xl border-2 border-[#E6ECE7] bg-[#F7F8F5] px-4 py-2.5 text-sm font-bold outline-none focus:border-[#38A943]"
-                    />
-                  </label>
-                  <label className="space-y-1.5">
-                    <span className="flex items-center gap-1 text-xs font-bold text-[#747E76]">
-                      <Wallet className="h-3.5 w-3.5" /> Budget (NPR)
-                    </span>
-                    <input
-                      type="number"
-                      min={500}
-                      step={500}
-                      value={planBudget}
-                      onChange={(e) => {
-                        setPlanBudget(Number(e.target.value));
-                        triggerMoru("budget_entered", "Updating your budget!");
+                    <div className="flex flex-wrap gap-2">
+                      {["Biratnagar Center", "Belbari", "Letang", "Urlabari"].map(
+                        (place) => (
+                          <button
+                            key={place}
+                            type="button"
+                            onClick={() => setPlanStart(place)}
+                            className={`rounded-full px-3.5 py-1.5 text-xs font-bold transition ${
+                              planStart === place
+                                ? "bg-[#38A943] text-white"
+                                : "bg-[#F2F6F2] text-[#747E76]"
+                            }`}
+                          >
+                            {place}
+                          </button>
+                        )
+                      )}
+                    </div>
+                    <MagneticButton
+                      type="button"
+                      onClick={() => {
+                        triggerMoru("destination_selected", "Nice starting point!");
+                        setPlanStep(1);
                       }}
-                      className="w-full rounded-2xl border-2 border-[#E6ECE7] bg-[#F7F8F5] px-4 py-2.5 text-sm font-bold outline-none focus:border-[#38A943]"
-                    />
-                  </label>
-                </div>
-
-                <div>
-                  <span className="mb-2 block text-xs font-bold text-[#747E76]">
-                    Travel style
-                  </span>
-                  <div className="flex flex-wrap gap-2">
-                    {["Relaxed", "Balanced", "Adventure", "Budget"].map(
-                      (style) => (
-                        <button
-                          key={style}
-                          type="button"
-                          onClick={() => {
-                            setPlanStyle(style);
-                            triggerMoru(
-                              "interest_selected",
-                              `${style} sounds fun!`
-                            );
-                          }}
-                          className={`rounded-full px-4 py-2 text-xs font-bold ${
-                            planStyle === style
-                              ? "bg-[#38A943] text-white"
-                              : "bg-[#F2F6F2] text-[#747E76]"
-                          }`}
-                        >
-                          {style}
-                        </button>
-                      )
-                    )}
-                  </div>
-                </div>
-
-                {planError && (
-                  <div className="flex items-start gap-2 rounded-2xl border border-amber-200 bg-amber-50 p-3 text-xs font-semibold text-amber-800">
-                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                    <span>{planError}</span>
+                      className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#38A943] px-5 py-3.5 text-sm font-extrabold text-white"
+                    >
+                      Confirm & Continue <ChevronRight className="h-4 w-4" />
+                    </MagneticButton>
                   </div>
                 )}
 
-                <div className="flex flex-col gap-3 sm:flex-row">
-                  <MagneticButton
-                    type="button"
-                    disabled={planLoading}
-                    onClick={handleGenerateTripPlan}
-                    className="flex flex-1 items-center justify-center gap-2 rounded-2xl bg-[#38A943] px-5 py-3.5 text-sm font-extrabold text-white shadow-[0_4px_0_#176B45] disabled:opacity-60"
-                  >
-                    <Sparkles className="h-4 w-4" />
-                    {planLoading ? "Generating..." : "Generate AI Plan"}
-                  </MagneticButton>
-                  <MagneticButton
-                    type="button"
-                    onClick={handleSaveManualDraft}
-                    className="rounded-2xl border-2 border-[#E6ECE7] bg-white px-5 py-3.5 text-sm font-bold text-[#17231D] hover:bg-[#F7F8F5]"
-                  >
-                    Save Draft
-                  </MagneticButton>
-                </div>
+                {/* Step 2: Destinations */}
+                {planStep === 1 && (
+                  <div className="space-y-4">
+                    <h1 className="text-2xl font-extrabold">
+                      Which places do you want to visit?
+                    </h1>
+                    <div className="flex flex-wrap gap-2.5">
+                      {MORANG_DESTINATIONS.map((d) => {
+                        const active = planSelectedIds.includes(d.id);
+                        return (
+                          <button
+                            key={d.id}
+                            type="button"
+                            onClick={() => togglePlanDest(d.id)}
+                            className={`flex items-center gap-2 rounded-2xl border-2 px-4 py-2.5 text-xs font-bold transition ${
+                              active
+                                ? "border-[#38A943] bg-[#E8F6E8] text-[#176B45]"
+                                : "border-[#E6ECE7] bg-white text-[#747E76]"
+                            }`}
+                          >
+                            <MoruIcon symbol={d.emoji} className="h-4 w-4" />
+                            <span>{d.name}</span>
+                            {active && <Check className="h-3.5 w-3.5" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <MagneticButton
+                      type="button"
+                      onClick={() => {
+                        triggerMoru("interest_selected", "Great picks!");
+                        setPlanStep(2);
+                      }}
+                      className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#38A943] px-5 py-3.5 text-sm font-extrabold text-white"
+                    >
+                      Confirm & Continue <ChevronRight className="h-4 w-4" />
+                    </MagneticButton>
+                  </div>
+                )}
+
+                {/* Step 3: Start Date & Days */}
+                {planStep === 2 && (
+                  <div className="space-y-4">
+                    <h1 className="text-2xl font-extrabold">
+                      When are you going & for how many days?
+                    </h1>
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      <label className="space-y-1.5">
+                        <span className="text-xs font-bold text-[#747E76]">
+                          Start date
+                        </span>
+                        <input
+                          type="date"
+                          value={planDate}
+                          onChange={(e) => setPlanDate(e.target.value)}
+                          className="w-full rounded-2xl border-2 border-[#E6ECE7] bg-[#F7F8F5] px-4 py-3 text-sm font-bold outline-none focus:border-[#38A943]"
+                        />
+                      </label>
+                      <label className="space-y-1.5">
+                        <span className="flex items-center gap-1 text-xs font-bold text-[#747E76]">
+                          <Clock className="h-3.5 w-3.5" /> Days
+                        </span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={7}
+                          value={daysText}
+                          onChange={(e) => setDaysInput(e.target.value)}
+                          onBlur={() => setDaysInput(String(planDays))}
+                          className="w-full rounded-2xl border-2 border-[#E6ECE7] bg-[#F7F8F5] px-4 py-3 text-sm font-bold outline-none focus:border-[#38A943]"
+                        />
+                      </label>
+                    </div>
+                    <MagneticButton
+                      type="button"
+                      onClick={() => {
+                        triggerMoru("idle", "Got your dates!");
+                        setPlanStep(3);
+                      }}
+                      className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#38A943] px-5 py-3.5 text-sm font-extrabold text-white"
+                    >
+                      Confirm & Continue <ChevronRight className="h-4 w-4" />
+                    </MagneticButton>
+                  </div>
+                )}
+
+                {/* Step 4: Travellers */}
+                {planStep === 3 && (
+                  <div className="space-y-4">
+                    <h1 className="text-2xl font-extrabold">
+                      How many people are travelling?
+                    </h1>
+                    <label className="block space-y-1.5">
+                      <span className="flex items-center gap-1 text-xs font-bold text-[#747E76]">
+                        <Users className="h-3.5 w-3.5" /> Travellers
+                      </span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={20}
+                        value={travellersText}
+                        onChange={(e) => setTravellersText(e.target.value)}
+                        onBlur={() => setTravellersText(String(planTravellers))}
+                        className="w-full rounded-2xl border-2 border-[#E6ECE7] bg-[#F7F8F5] px-4 py-3.5 text-base font-bold outline-none focus:border-[#38A943]"
+                      />
+                    </label>
+                    <MagneticButton
+                      type="button"
+                      onClick={() => {
+                        triggerMoru("budget_entered", "Now let's note your budget!");
+                        setPlanStep(4);
+                      }}
+                      className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#38A943] px-5 py-3.5 text-sm font-extrabold text-white"
+                    >
+                      Confirm & Continue <ChevronRight className="h-4 w-4" />
+                    </MagneticButton>
+                  </div>
+                )}
+
+                {/* Step 5: Budget */}
+                {planStep === 4 && (
+                  <div className="space-y-4">
+                    <h1 className="text-2xl font-extrabold">
+                      What is your total budget (NPR)?
+                    </h1>
+                    <label className="block space-y-1.5">
+                      <span className="flex items-center gap-1 text-xs font-bold text-[#747E76]">
+                        <Wallet className="h-3.5 w-3.5" /> Budget (NPR)
+                      </span>
+                      <input
+                        type="number"
+                        min={500}
+                        step={500}
+                        value={budgetText}
+                        onChange={(e) => {
+                          setBudgetInput(e.target.value);
+                          triggerMoru("budget_entered", "Noting your budget!");
+                        }}
+                        onBlur={() => setBudgetInput(String(planBudget))}
+                        className="w-full rounded-2xl border-2 border-[#E6ECE7] bg-[#F7F8F5] px-4 py-3.5 text-base font-bold outline-none focus:border-[#38A943]"
+                      />
+                    </label>
+                    <MagneticButton
+                      type="button"
+                      onClick={() => {
+                        triggerMoru("idle", "One last question!");
+                        setPlanStep(5);
+                      }}
+                      className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#38A943] px-5 py-3.5 text-sm font-extrabold text-white"
+                    >
+                      Confirm & Continue <ChevronRight className="h-4 w-4" />
+                    </MagneticButton>
+                  </div>
+                )}
+
+                {/* Step 6: Travel Style + Generate / Save */}
+                {planStep === 5 && (
+                  <div className="space-y-5">
+                    <h1 className="text-2xl font-extrabold">
+                      Pick your travel style
+                    </h1>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      {["Relaxed", "Balanced", "Adventure", "Budget"].map(
+                        (style) => (
+                          <button
+                            key={style}
+                            type="button"
+                            onClick={() => {
+                              setPlanStyle(style);
+                              triggerMoru(
+                                "interest_selected",
+                                `${style} sounds fun!`
+                              );
+                            }}
+                            className={`rounded-2xl border-2 px-4 py-3 text-sm font-bold transition ${
+                              planStyle === style
+                                ? "border-[#38A943] bg-[#E8F6E8] text-[#176B45]"
+                                : "border-[#E6ECE7] bg-white text-[#747E76]"
+                            }`}
+                          >
+                            {style}
+                          </button>
+                        )
+                      )}
+                    </div>
+
+                    {planError && (
+                      <div
+                        role="alert"
+                        className="flex items-start gap-2 rounded-2xl border border-amber-200 bg-amber-50 p-3 text-xs font-semibold text-amber-800"
+                      >
+                        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                        <span>{planError}</span>
+                      </div>
+                    )}
+
+                    <div className="flex flex-col gap-3 sm:flex-row">
+                      <MagneticButton
+                        type="button"
+                        disabled={planLoading}
+                        onClick={handleGenerateTripPlan}
+                        className="flex flex-1 items-center justify-center gap-2 rounded-2xl bg-[#38A943] px-5 py-3.5 text-sm font-extrabold text-white disabled:opacity-60"
+                      >
+                        <Sparkles className="h-4 w-4" />
+                        {planLoading ? "Generating..." : "Confirm & Generate AI Plan"}
+                      </MagneticButton>
+                      <MagneticButton
+                        type="button"
+                        onClick={handleSaveManualDraft}
+                        className="rounded-2xl border-2 border-[#E6ECE7] bg-white px-5 py-3.5 text-sm font-bold text-[#17231D]"
+                      >
+                        Save Draft
+                      </MagneticButton>
+                    </div>
+                  </div>
+                )}
               </section>
             </div>
           )}
@@ -1194,27 +1377,34 @@ export default function MoruApp() {
             <div className="mx-auto max-w-5xl space-y-5 md:pr-28">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h1 className="text-2xl font-extrabold">Moru AI Guide</h1>
-                <div className="flex flex-wrap gap-2 text-xs font-bold">
-                  <span
-                    className={`rounded-full px-3 py-1 ${
-                      guideStatus.guideConfigured
-                        ? "bg-[#E8F6E8] text-[#176B45]"
-                        : "bg-amber-50 text-amber-800"
-                    }`}
-                  >
-                    Guide AI:{" "}
-                    {guideStatus.guideConfigured ? "Ready" : "Key Missing"}
-                  </span>
-                  <span
-                    className={`rounded-full px-3 py-1 ${
-                      guideStatus.planConfigured
-                        ? "bg-[#E8F6E8] text-[#176B45]"
-                        : "bg-amber-50 text-amber-800"
-                    }`}
-                  >
-                    Plan AI:{" "}
-                    {guideStatus.planConfigured ? "Ready" : "Key Missing"}
-                  </span>
+                <div
+                  role="status"
+                  className="flex flex-wrap gap-2 text-xs font-bold"
+                >
+                  {(
+                    [
+                      ["Guide AI", guideStatus.guideConfigured],
+                      ["Plan AI", guideStatus.planConfigured],
+                    ] as const
+                  ).map(([label, configured]) => (
+                    <span
+                      key={label}
+                      className={`rounded-full px-3 py-1 ${
+                        configured === null
+                          ? "animate-pulse bg-[#F2F6F2] text-[#5F6961] motion-reduce:animate-none"
+                          : configured
+                            ? "bg-[#E8F6E8] text-[#176B45]"
+                            : "bg-amber-50 text-amber-800"
+                      }`}
+                    >
+                      {label}:{" "}
+                      {configured === null
+                        ? "Checking…"
+                        : configured
+                          ? "Ready"
+                          : "Key Missing"}
+                    </span>
+                  ))}
                 </div>
               </div>
 
@@ -1267,7 +1457,7 @@ export default function MoruApp() {
                               : "border-white bg-white text-[#17231D] hover:border-[#38A943]"
                           }`}
                         >
-                          {dest.emoji} {dest.name.split(" ")[0]}
+                          <span className="inline-flex items-center gap-1"><MoruIcon symbol={dest.emoji} className="h-3 w-3" /> {dest.name.split(" ")[0]}</span>
                         </button>
                       );
                     })}
@@ -1293,7 +1483,10 @@ export default function MoruApp() {
 
                 {/* Conversation */}
                 <section className="flex flex-col overflow-hidden rounded-[32px] border border-[#E6ECE7] bg-white shadow-sm">
-                  <div className="flex max-h-[340px] flex-1 flex-col gap-2.5 overflow-y-auto p-4">
+                  <div
+                    ref={chatScrollRef}
+                    className="flex max-h-[340px] flex-1 flex-col gap-2.5 overflow-y-auto p-4"
+                  >
                     {messages.map((msg) => (
                       <div
                         key={msg.id}
@@ -1363,6 +1556,21 @@ export default function MoruApp() {
               </div>
 
               <div className="space-y-4">
+                {filteredTrips.length === 0 && (
+                  <div className="flex flex-col items-center gap-3 rounded-[28px] border border-dashed border-[#DCE8DD] bg-white p-10 text-center">
+                    <Briefcase className="h-6 w-6 text-[#38A943]" />
+                    <p role="status" className="text-sm font-extrabold">
+                      No {tripFilter === "all" ? "" : tripFilter} trips yet
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => navigateTo("plan")}
+                      className="min-h-11 rounded-2xl border-2 border-[#E6ECE7] px-4 text-sm font-bold text-[#176B45]"
+                    >
+                      Plan a trip
+                    </button>
+                  </div>
+                )}
                 {filteredTrips.map((trip) => {
                   const expanded = expandedTripId === trip.id;
                   return (
@@ -1386,7 +1594,7 @@ export default function MoruApp() {
                         <div
                           className={`flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br text-3xl text-white ${trip.gradient}`}
                         >
-                          {trip.emoji}
+                          <MoruIcon symbol={trip.emoji} className="h-7 w-7 text-white" />
                         </div>
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-2">
@@ -1418,29 +1626,37 @@ export default function MoruApp() {
                         <div className="border-t border-[#E6ECE7] bg-[#F7F8F5] p-4 md:p-5">
                           <div className="mb-3 flex flex-wrap gap-3 text-xs font-bold text-[#747E76]">
                             <span>{trip.travellers} travellers</span>
-                            <span>NPR {trip.budgetNpr.toLocaleString()}</span>
+                            {trip.budgetNpr > 0 && (
+                              <span>NPR {trip.budgetNpr.toLocaleString()}</span>
+                            )}
                             <span>{trip.days.length} day(s)</span>
                           </div>
                           <div className="space-y-3">
-                            {trip.days.map((day) => (
+                            {trip.days.map((day, index) => (
                               <div
-                                key={day.day}
+                                key={index}
                                 className="rounded-2xl border border-[#E6ECE7] bg-white p-3.5"
                               >
-                                <div className="flex items-center justify-between">
+                                <div className="flex items-center justify-between gap-2">
                                   <span className="text-sm font-extrabold">
                                     Day {day.day}: {day.title}
                                   </span>
-                                  <span className="text-xs font-bold text-[#176B45]">
-                                    NPR {day.estimatedNpr.toLocaleString()}
-                                  </span>
+                                  {day.estimatedNpr !== undefined && (
+                                    <span className="shrink-0 text-xs font-bold text-[#176B45]">
+                                      NPR {day.estimatedNpr.toLocaleString()}
+                                    </span>
+                                  )}
                                 </div>
-                                <p className="mt-1 text-xs font-semibold text-[#747E76]">
-                                  {day.stops.join(" → ")}
-                                </p>
-                                <p className="mt-1 text-xs text-[#747E76]">
-                                  {day.note}
-                                </p>
+                                {day.stops.length > 0 && (
+                                  <p className="mt-1 text-xs font-semibold text-[#747E76]">
+                                    {day.stops.join(" → ")}
+                                  </p>
+                                )}
+                                {day.note && (
+                                  <p className="mt-1 text-xs text-[#747E76]">
+                                    {day.note}
+                                  </p>
+                                )}
                               </div>
                             ))}
                           </div>
@@ -1464,7 +1680,7 @@ export default function MoruApp() {
               key={id}
               type="button"
               onClick={() => navigateTo(id)}
-              className={`flex flex-col items-center gap-0.5 rounded-2xl px-3 py-1.5 text-[11px] font-bold transition ${
+              className={`flex flex-col items-center gap-0.5 rounded-2xl px-2 py-1.5 text-[11px] font-bold transition min-[360px]:px-3 ${
                 active ? "bg-[#E8F6E8] text-[#176B45]" : "text-[#747E76]"
               }`}
             >
@@ -1477,17 +1693,21 @@ export default function MoruApp() {
 
       {/* Sign-in Modal */}
       {showAuthModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <form
-            onSubmit={handleAuthSubmit}
-            className="w-full max-w-sm rounded-[28px] bg-white p-6 shadow-xl"
-          >
+        <Modal
+          labelledBy="auth-title"
+          onClose={() => setShowAuthModal(false)}
+          className="max-w-sm"
+        >
+          <form onSubmit={handleAuthSubmit} className="p-6">
             <div className="mb-4 flex items-center justify-between">
-              <h2 className="text-xl font-extrabold">Sign in to Moru</h2>
+              <h2 id="auth-title" className="text-xl font-extrabold">
+                Sign in to Moru
+              </h2>
               <button
                 type="button"
                 onClick={() => setShowAuthModal(false)}
-                className="rounded-xl p-1 text-[#747E76] hover:bg-[#F2F6F2]"
+                className="flex h-11 w-11 items-center justify-center rounded-xl text-[#747E76] hover:bg-[#F2F6F2]"
+                aria-label="Close"
               >
                 <X className="h-5 w-5" />
               </button>
@@ -1497,6 +1717,8 @@ export default function MoruApp() {
               value={authInput}
               onChange={(e) => setAuthInput(e.target.value)}
               placeholder="Your name or email"
+              aria-label="Your name or email"
+              data-autofocus
               className="mb-4 w-full rounded-2xl border-2 border-[#E6ECE7] bg-[#F7F8F5] px-4 py-3 text-sm font-semibold outline-none focus:border-[#38A943]"
             />
             <MagneticButton
@@ -1506,27 +1728,33 @@ export default function MoruApp() {
               Continue
             </MagneticButton>
           </form>
-        </div>
+        </Modal>
       )}
 
       {/* Destination Preview Modal */}
       {previewDest && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <div className="w-full max-w-md overflow-hidden rounded-[28px] bg-white shadow-xl">
+        <Modal
+          labelledBy="preview-title"
+          onClose={() => setPreviewDest(null)}
+          className="max-w-md"
+        >
             <div
               className={`relative flex h-36 items-end bg-gradient-to-br p-5 ${previewDest.gradient}`}
             >
-              <span className="text-5xl">{previewDest.emoji}</span>
+              <MoruIcon symbol={previewDest.emoji} className="h-12 w-12 text-white drop-shadow" />
               <button
                 type="button"
                 onClick={() => setPreviewDest(null)}
-                className="absolute right-4 top-4 rounded-full bg-white/90 p-1.5"
+                className="absolute right-4 top-4 flex h-11 w-11 items-center justify-center rounded-full bg-white/90"
+                aria-label="Close"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
             <div className="space-y-3 p-5">
-              <h2 className="text-xl font-extrabold">{previewDest.name}</h2>
+              <h2 id="preview-title" className="text-xl font-extrabold">
+                {previewDest.name}
+              </h2>
               <p className="text-sm text-[#747E76]">
                 {previewDest.description}
               </p>
@@ -1567,8 +1795,7 @@ export default function MoruApp() {
                 </MagneticButton>
               </div>
             </div>
-          </div>
-        </div>
+        </Modal>
       )}
     </div>
   );

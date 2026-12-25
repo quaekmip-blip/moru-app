@@ -22,6 +22,57 @@ interface MoruCompanionProps {
   hidden?: boolean;
 }
 
+/** Union of Moru's silhouette across sampled frames of every clip. */
+function measureAnimatedBounds(
+  root: THREE.Object3D,
+  model: THREE.Object3D,
+  clips: THREE.AnimationClip[]
+) {
+  const bounds = new THREE.Box3();
+  const vertex = new THREE.Vector3();
+  const mixer = new THREE.AnimationMixer(model);
+  const framesPerClip = 16;
+
+  for (const clip of clips) {
+    mixer.stopAllAction();
+    mixer.clipAction(clip).play();
+
+    for (let frame = 0; frame < framesPerClip; frame += 1) {
+      mixer.setTime((clip.duration * frame) / framesPerClip);
+      root.updateMatrixWorld(true);
+      root.traverseVisible((object) => {
+        if (!(object instanceof THREE.Mesh)) return;
+        const { count } = object.geometry.attributes.position;
+        const stride = Math.max(1, Math.floor(count / 3000));
+        for (let i = 0; i < count; i += stride) {
+          object.getVertexPosition(i, vertex).applyMatrix4(object.matrixWorld);
+          bounds.expandByPoint(vertex);
+        }
+      });
+    }
+  }
+
+  mixer.stopAllAction();
+  mixer.uncacheRoot(model);
+  return bounds;
+}
+
+function frameCamera(camera: THREE.PerspectiveCamera, bounds: THREE.Box3) {
+  const margin = 1.06;
+  const halfTan = Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
+  // Symmetric, so turning Moru left or right cannot push him out of frame.
+  const halfWidth = Math.max(-bounds.min.x, bounds.max.x) * margin;
+  const halfHeight = ((bounds.max.y - bounds.min.y) / 2) * margin;
+  const centerY = (bounds.max.y + bounds.min.y) / 2;
+  const distance =
+    bounds.max.z +
+    Math.max(halfHeight / halfTan, halfWidth / (halfTan * camera.aspect));
+
+  camera.position.set(0, centerY, distance);
+  camera.lookAt(0, centerY, 0);
+  camera.updateMatrixWorld();
+}
+
 /**
  * Floating, completely transparent 3D Moru companion.
  * - Zero rectangular box/card behind Moru.
@@ -38,6 +89,7 @@ export default function MoruCompanion({
   hidden = false,
 }: MoruCompanionProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const shadowRef = useRef<HTMLDivElement | null>(null);
   const mixerRef = useRef<THREE.AnimationMixer | null>(null);
   const clipsRef = useRef<THREE.AnimationClip[]>([]);
   const currentActionRef = useRef<THREE.AnimationAction | null>(null);
@@ -111,15 +163,12 @@ export default function MoruCompanion({
     let frameId = 0;
     let renderer: THREE.WebGLRenderer | null = null;
 
-    const sizeW = 240;
-    const sizeH = 260;
-
     const scene = new THREE.Scene();
 
-    // Narrower FOV + well-pulled-back camera so head, hat, hands, tail & feet NEVER clip
-    const camera = new THREE.PerspectiveCamera(32, sizeW / sizeH, 0.1, 100);
+    const camera = new THREE.PerspectiveCamera(32, 1, 0.1, 100);
     camera.position.set(0, 1.05, 5.6);
     camera.lookAt(0, 0.9, 0);
+    let bounds: THREE.Box3 | null = null;
 
     try {
       renderer = new THREE.WebGLRenderer({
@@ -135,10 +184,33 @@ export default function MoruCompanion({
 
     renderer.setClearColor(0x000000, 0);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
-    renderer.setSize(sizeW, sizeH);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.domElement.style.cssText = "display:block;width:100%;height:100%";
     container.innerHTML = "";
     container.appendChild(renderer.domElement);
+
+    const fitStage = () => {
+      const width = container.clientWidth;
+      const height = container.clientHeight;
+      if (!renderer || !width || !height) return;
+
+      renderer.setSize(width, height, false);
+      camera.aspect = width / height;
+      camera.updateProjectionMatrix();
+
+      if (bounds) {
+        frameCamera(camera, bounds);
+        const ground = new THREE.Vector3(0, 0, 0).project(camera);
+        const shadow = shadowRef.current;
+        if (shadow) {
+          const groundPx = ((ground.y + 1) / 2) * height;
+          shadow.style.bottom = `${groundPx - shadow.offsetHeight / 2}px`;
+        }
+      }
+      renderer.render(scene, camera);
+    };
+    const resizeObserver = new ResizeObserver(fitStage);
+    resizeObserver.observe(container);
 
     const hemi = new THREE.HemisphereLight(0xffffff, 0xe8f6e8, 1.45);
     hemi.position.set(0, 10, 0);
@@ -203,7 +275,6 @@ export default function MoruCompanion({
         const head = model.getObjectByName("head");
         if (head) headBoneRef.current = head;
 
-        // Calculate exact bounding box to frame Moru from feet to hat with headroom for Jump
         const box = new THREE.Box3().setFromObject(model);
         const size = box.getSize(new THREE.Vector3());
         const center = box.getCenter(new THREE.Vector3());
@@ -219,13 +290,8 @@ export default function MoruCompanion({
 
         outerGroup.add(model);
 
-        // Fit camera distance dynamically so nothing clips during Idle/Hi_Wave/Jump
-        const scaledSize = size.multiplyScalar(scale);
-        const fovRad = (camera.fov * Math.PI) / 180;
-        const fitHeightDist = scaledSize.y / (2 * Math.tan(fovRad / 2));
-        const dist = fitHeightDist * 1.48; // extra margin for Jump & Hi_Wave
-        camera.position.set(0, scaledSize.y * 0.52, Math.max(dist, 4.6));
-        camera.lookAt(0, scaledSize.y * 0.46, 0);
+        bounds = measureAnimatedBounds(outerGroup, model, gltf.animations);
+        fitStage();
 
         const mixer = new THREE.AnimationMixer(model);
         mixerRef.current = mixer;
@@ -261,6 +327,7 @@ export default function MoruCompanion({
 
     return () => {
       disposed = true;
+      resizeObserver.disconnect();
       window.cancelAnimationFrame(frameId);
       if (moveTimerRef.current) window.clearTimeout(moveTimerRef.current);
       playFnRef.current = null;
@@ -278,13 +345,13 @@ export default function MoruCompanion({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  if (hidden) return null;
-
   return (
     <div
-      className="pointer-events-none fixed z-40 flex flex-col items-center transition-all duration-[950ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
+      className={`pointer-events-none fixed z-40 flex flex-col items-center transition-[left,bottom] duration-[950ms] ease-[cubic-bezier(0.22,1,0.36,1)] [--moru-half:100px] md:[--moru-half:120px] ${
+        hidden ? "invisible" : ""
+      }`}
       style={{
-        left: `${displayPos.xPct}%`,
+        left: `clamp(var(--moru-half), ${displayPos.xPct}%, calc(100% - var(--moru-half)))`,
         bottom: `${displayPos.bottomPct}%`,
         transform: "translateX(-50%)",
       }}
@@ -320,12 +387,13 @@ export default function MoruCompanion({
         )}
 
         {/* Natural grounded contact shadow beneath Moru's feet */}
-        {(loaded || webglError) && (
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute bottom-3 left-1/2 h-4 w-24 -translate-x-1/2 rounded-full bg-[#17231D]/15 blur-[6px]"
-          />
-        )}
+        <div
+          ref={shadowRef}
+          aria-hidden="true"
+          className={`pointer-events-none absolute bottom-3 left-1/2 h-4 w-24 -translate-x-1/2 rounded-full bg-[#17231D]/15 blur-[6px] ${
+            loaded || webglError ? "" : "opacity-0"
+          }`}
+        />
       </div>
     </div>
   );
